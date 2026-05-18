@@ -2,7 +2,7 @@ extends Control
 
 # Базовые переменные экономики
 var current_weight: int = 0
-var click_power: int = 10000000
+var click_power: int = 500000
 var current_boost: float = 1.0 # RPG-множитель от лиг из ТЗ
 
 # Базовые переменные энергии
@@ -30,6 +30,10 @@ var tier_incomes: Array = [4, 20, 80, 500, 4000, 35000, 250000, 2000000, 2000000
 var owned_beds_per_tier: Array = [0, 0, 0, 0, 0, 0, 0, 0, 0] # Сколько штук куплено в каждом тире
 var current_passive_income: int = 0 # Текущий общий пассивный доход в секунду
   
+# Максимальный (рекордный) вес, набранный за всё время. 
+# Нужен для расчёта Лиги, чтобы ранг не понижался при покупках на плантации.
+var max_weight: int = 0
+
 
 # RPG-ресурсы в инвентаре (из таблицы ТЗ Рынка)
 var resource_soil: int = 0
@@ -64,6 +68,7 @@ var player_mail_box: Array = []
 @onready var upgrade_click_button: Button = $PlantaScreen/Panel/ShopList/UpgradeClickButton
 @onready var upgrade_auto_button: Button = $PlantaScreen/Panel/ShopList/UpgradeAutoButton
 
+@onready var passive_income_label: Label = $ClickerScreen/PassiveIncomeLabel
 
 
 func _ready() -> void:
@@ -107,7 +112,9 @@ func _process(delta: float) -> void:
 		energy_bar.value = current_energy
 
 func _update_ui() -> void:
+	var tier_max_passive: Array = [8, 68, 468, 5468, 45468, 395468, 1645468, 11645468, 1011645468]
 	weight_label.text = "Вес бахчи: " + str(current_weight) + " г"
+	passive_income_label.text = "Пассивный доход: +" + str(current_passive_income) + " г/сек"
 	league_label.text = "Лига: " + current_prefix + " (x" + str(current_boost) + ")"
 	league_label.modulate = Color(prefix_color) 
 	energy_bar.value = current_energy
@@ -117,9 +124,16 @@ func _update_ui() -> void:
 		upgrade_click_button.text = "🍉 ТАП-РОСТ [Ур. " + str(click_level) + "]\nЦена: " + str(click_price) + " г"
 		
 		# Показываем текущую грядку для покупки из таблицы ТЗ
-		if current_tier_index < tier_names.size():
-			upgrade_auto_button.text = "🚜 КУПИТЬ: " + tier_names[current_tier_index] + " (" + str(owned_beds_per_tier[current_tier_index]) + " шт)\nЦена: " + str(tier_prices[current_tier_index]) + " г (+" + str(tier_incomes[current_tier_index]) + " г/сек)"
-		else:
+			# Массив максимального пассива для каждой грядки из таблицы
+	
+	# Если текущая грядка забита под завязку, переключаем на следующую
+	if current_tier_index < tier_names.size():
+		var current_passive = owned_beds_per_tier[current_tier_index] * tier_incomes[current_tier_index]
+		if current_passive >= tier_max_passive[current_tier_index] and current_tier_index < tier_names.size() - 1:
+			current_tier_index += 1
+	if current_tier_index < tier_names.size():
+		upgrade_auto_button.text = "🚜 КУПИТЬ: " + tier_names[current_tier_index] + " (" + str(owned_beds_per_tier[current_tier_index]) + " шт)\nЦена: " + str(tier_prices[current_tier_index]) + " г (+" + str(tier_incomes[current_tier_index]) + " г/сек)"
+	else:
 			upgrade_auto_button.text = "👑 ПЛАНТАЦИЯ ПРОКАЧАНА НА MAX!"
 
 	
@@ -140,30 +154,35 @@ func _on_watermelon_button_pressed() -> void:
 		_check_league() 
 		_update_ui()
 		_animate_click()
+		
+	_check_league()
+	
+	# Вставляем проверку рекорда ПЕРЕД обновлением экрана:
+	if current_weight > max_weight:
+		max_weight = current_weight
+		
+	_update_ui()
+	_animate_click()
+
 
 func _on_passive_tick() -> void:
-	if current_passive_income > 0:
-		# 1. Находим лимит пассива для текущей лиги (строго по твоей таблице)
-		var max_league_passive: int = 1011645468 # По умолчанию для Бога Бахчи лимит огромен
-		
-		if current_prefix == "[Росток] 🌱": max_league_passive = 0
-		elif current_prefix == "[Дачник] 🧺": max_league_passive = 8
-		elif current_prefix == "[Огородник] 🌾": max_league_passive = 68
-		elif current_prefix == "[Фермер] 🚜": max_league_passive = 468
-		elif current_prefix == "[Магнат] 💸": max_league_passive = 5468
-		elif current_prefix == "[Лорд] 👑": max_league_passive = 45468
-		elif current_prefix == "[Атлант] 🔱": max_league_passive = 395468
-		
-		# 2. Считаем чистый пассивный доход с учетом буста лиги
-		var total_passive = int(current_passive_income * current_boost)
-		
-		# 3. Защита: Если доход выше лимита лиги — обрезаем его до максимума лиги
-		if total_passive > max_league_passive and current_prefix != "[БОГ БАХЧИ] 🌋":
-			total_passive = max_league_passive
+	# 1. Перед начислением зануляем доход и считаем его заново по массиву грядок
+	current_passive_income = 0
+	for i in range(owned_beds_per_tier.size()):
+		if i < tier_incomes.size():
+			current_passive_income += owned_beds_per_tier[i] * tier_incomes[i]
 			
-		current_weight += total_passive
-		_check_league()
-		_update_ui()
+	# 2. Если доход есть, прибавляем его к весу и рекорду лиги
+	if current_passive_income > 0:
+		current_weight += current_passive_income
+		
+		if current_weight > max_weight:
+			max_weight = current_weight
+			
+		_animate_click() # Твоя анимация дёргания арбуза
+		_update_ui()     # Обновляем все тексты на экране
+
+
 
 
 # --- 📩 СИСТЕМА УМНОЙ ПОЧТЫ И СРОКА ХРАНЕНИЯ 30 ДНЕЙ ---
@@ -284,8 +303,22 @@ func _render_mail_ui() -> void:
 				mail_panel.add_child(claim_button)
 				
 		mail_panel.add_child(mail_text)
-		mail_list.add_child(mail_panel)
 
+	
+	
+	# Выбираем стиль по умолчанию (золотой)
+		var path_to_style = "res://mail_style.tres"
+	
+	# Проверяем текст письма, чтобы изменить цвет плашки
+		if "ОБНОВЛЕНИЕ" in mail_text.text or "ТЕХ" in mail_text.text:
+			path_to_style = "res://mail_style_blue.tres"
+		elif "ДРУГ" in mail_text.text or "Сообщение от" in mail_text.text:
+			path_to_style = "res://mail_style_green.tres"
+
+		var custom_mail_style = load(path_to_style)
+		if custom_mail_style:
+			mail_panel.add_theme_stylebox_override("panel", custom_mail_style)
+		mail_list.add_child(mail_panel)
 
 
 # Функция генерации писем при повышении ранга (награды из ТЗ)
@@ -307,13 +340,13 @@ func _give_league_reward(league_name: String) -> void:
 
 func _check_league() -> void:
 	var old_prefix = current_prefix
-	if current_weight >= 10000000000: current_prefix = "[БОГ БАХЧИ] 🌋"; prefix_color = "#FF4500"; current_boost = 10.0
-	elif current_weight >= 1000000000: current_prefix = "[Атлант] 🔱"; prefix_color = "#FFFFFF"; current_boost = 8.0
-	elif current_weight >= 100000000: current_prefix = "[Лорд] 👑"; prefix_color = "#9370DB"; current_boost = 5.0
-	elif current_weight >= 50000000: current_prefix = "[Магнат] 💸"; prefix_color = "#00FFFF"; current_boost = 3.0
-	elif current_weight >= 1000000: current_prefix = "[Фермер] 🚜"; prefix_color = "#FFD700"; current_boost = 2.0
-	elif current_weight >= 100000: current_prefix = "[Огородник] 🌾"; prefix_color = "#C0C0C0"; current_boost = 1.5
-	elif current_weight >= 1000: current_prefix = "[Дачник] 🧺"; prefix_color = "#8B4513"; current_boost = 1.2
+	if max_weight >= 10000000000: current_prefix = "[БОГ БАХЧИ] 🌋"; prefix_color = "#FF4500"; current_boost = 10.0
+	elif max_weight >= 1000000000: current_prefix = "[Атлант] 🔱"; prefix_color = "#FFFFFF"; current_boost = 8.0
+	elif max_weight >= 100000000: current_prefix = "[Лорд] 👑"; prefix_color = "#9370DB"; current_boost = 5.0
+	elif max_weight >= 50000000: current_prefix = "[Магнат] 💸"; prefix_color = "#00FFFF"; current_boost = 3.0
+	elif max_weight >= 1000000: current_prefix = "[Фермер] 🚜"; prefix_color = "#FFD700"; current_boost = 2.0
+	elif max_weight >= 100000: current_prefix = "[Огородник] 🌾"; prefix_color = "#C0C0C0"; current_boost = 1.5
+	elif max_weight >= 1000: current_prefix = "[Дачник] 🧺"; prefix_color = "#8B4513"; current_boost = 1.2
 	else: current_prefix = "[Росток] 🌱"; prefix_color = "#888888"; current_boost = 1.0
 
 	if old_prefix != current_prefix and current_prefix != "[Росток] 🌱":
@@ -409,3 +442,54 @@ func _load_game_data() -> bool:
 	# Читаем значение. Если его там нет, по умолчанию вернется false
 	var has_read = config.get_value("PlayerMail", "has_read_update_v12", false)
 	return has_read
+
+func _on_upgrade_click_button_pressed() -> void:
+	if current_weight >= click_price:
+		current_weight -= click_price
+		click_level += 1
+		click_power += 1 # Сила клика увеличивается на 1 кг
+		click_price = int(click_price * 1.5)
+		_update_ui()
+	else:
+		print("Мало веса для прокачки клика!")
+
+func _on_upgrade_auto_button_pressed() -> void:
+	if current_tier_index >= tier_names.size():
+		print("Вся плантация прокачана!")
+		return
+		
+	# Пороги веса для открытия грядок по лигам из ТЗ
+	var tier_league_requirements: Array = [
+		0,             # Слоты №1-2  -> Новичок (0 г)
+		100000,        # Слоты №3-5  -> Бронза (100к г)
+		1000000,       # Слоты №6-10 -> Серебро (1М г)
+		50000000,      # Слоты №11-20 -> Золото (50М г) - по ТЗ Авто-сбор
+		500000000,     # Слоты №21-30 -> Алмаз (500М г)
+		10000000000,   # Слоты №31-40 -> Элита (10Б г)
+		100000000000,  # Слоты №41-45 -> Титан (100Б г)
+		10000000000000, # Слоты №46-50 -> Легенда (10Т г)
+		10000000000000  # UPGRADE MAX -> Легенда (10Т г)
+	]
+	
+	# Проверяем, хватает ли общего веса для этой лиги
+	# (Если у тебя общий накопленный вес за всё время считается в другой переменной, замени current_weight на неё)
+	if current_weight < tier_league_requirements[current_tier_index]:
+		print("Эта грядка заблокирована! Повысь уровень Лиги.")
+		return
+		
+	var price = tier_prices[current_tier_index]
+	if current_weight >= price:
+		current_weight -= price
+		owned_beds_per_tier[current_tier_index] += 1
+		_update_ui()
+	else:
+		print("Не хватает веса для покупки!")
+
+
+func _on_test_blue_button_pressed() -> void:
+	# Текст содержит слово ОБНОВЛЕНИЕ, поэтому плашка станет синей!
+	_send_mail("📢 ТЕХ. ОБНОВЛЕНИЕ", "Мы добавили новые крутые функции на плантацию!", 0, false)
+
+func _on_test_green_button_pressed() -> void:
+	# Текст содержит слово ДРУГ, поэтому плашка станет зелёной!
+	_send_mail("👋 ТВОЙ ДРУГ", "Привет! Я оценил твой крутой дизайн кнопок, выглядит сочно!", 0, false)
